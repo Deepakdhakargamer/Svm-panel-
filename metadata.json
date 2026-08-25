@@ -1,0 +1,6 @@
+{
+  "name": "VPS Dashboard",
+  "description": "A dashboard to monitor VPS nodes and status.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
