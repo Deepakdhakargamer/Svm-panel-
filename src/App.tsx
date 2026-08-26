@@ -52,6 +52,7 @@ export default function App() {
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [activeTab, setActiveTab] = useState<'admin-dashboard' | 'user-dashboard' | 'my-vps' | 'profile' | 'create-vps'>('create-vps');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [activeConsoleVps, setActiveConsoleVps] = useState<VPS | null>(null);
 
   const fetchVpsData = async () => {
     try {
@@ -200,16 +201,30 @@ export default function App() {
           <DashboardPage stats={stats} onCreateVps={() => setActiveTab('create-vps')} />
         )}
         {activeTab === 'my-vps' && (
-          <MyVpsView vpsData={vpsData} onRefresh={fetchVpsData} />
+          <MyVpsView vpsData={vpsData} onRefresh={fetchVpsData} onOpenConsole={setActiveConsoleVps} />
         )}
         {activeTab === 'create-vps' && (
-          <CreateVpsPage />
+          <CreateVpsPage onCreated={(vps) => {
+             // Switch to my-vps view
+             setActiveTab('my-vps');
+             // Open the console immediately for the new VPS
+             setActiveConsoleVps(vps);
+             // Refresh list
+             fetchVpsData();
+          }} />
         )}
         {activeTab === 'profile' && (
           <ProfilePage />
         )}
 
       </div>
+      
+      {activeConsoleVps && (
+        <VpsConsoleModal 
+          vps={activeConsoleVps} 
+          onClose={() => setActiveConsoleVps(null)} 
+        />
+      )}
     </div>
   );
 }
@@ -217,37 +232,34 @@ export default function App() {
 
 
 function VpsConsoleModal({ vps, onClose }: { vps: VPS, onClose: () => void }) {
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogs] = useState<any[]>([]);
   
   useEffect(() => {
-    // Initial connection simulation
-    setLogs([
-      `Connecting to VPS ${vps.name} (${vps.ip})...`,
-      `Connected.`,
-      `Starting live website access log stream...`,
-      `========================================================================`
-    ]);
+    // Connect to real SSE stream
+    const eventSource = new EventSource(`/api/vps/${vps.id}/console/stream`);
+    
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        setLogs(prev => [...prev, data].sort((a, b) => {
+           // Sort by timestamp if available, else just append
+           const timeA = a.timestamp?.seconds || 0;
+           const timeB = b.timestamp?.seconds || 0;
+           return timeA - timeB;
+        }));
+      } catch (err) {
+        console.error('Failed to parse SSE data', err);
+      }
+    };
+    
+    eventSource.onerror = (err) => {
+      console.error('EventSource failed:', err);
+      // Optional: don't close eventSource automatically so it attempts to reconnect
+    };
 
-    // Simulate incoming logs
-    const interval = setInterval(() => {
-      const paths = ['/index.html', '/api/users', '/login', '/dashboard', '/assets/main.css', '/api/health'];
-      const statuses = ['200 OK', '200 OK', '200 OK', '401 Unauthorized', '404 Not Found', '500 Internal Server Error'];
-      const methods = ['GET', 'GET', 'POST', 'GET'];
-      
-      const randomPath = paths[Math.floor(Math.random() * paths.length)];
-      const randomStatus = statuses[Math.floor(Math.random() * statuses.length)];
-      const randomMethod = methods[Math.floor(Math.random() * methods.length)];
-      const responseTime = (Math.random() * 50).toFixed(1);
-      
-      const now = new Date();
-      const timeString = `${now.toISOString().split('T')[0]} ${now.toTimeString().split(' ')[0]}`;
-      
-      const newLog = `[${timeString}] ${randomMethod} ${randomPath} - ${randomStatus} - ${responseTime}ms`;
-      
-      setLogs(prev => [...prev.slice(-49), newLog]); // Keep last 50 logs
-    }, 1200);
-
-    return () => clearInterval(interval);
+    return () => {
+      eventSource.close();
+    };
   }, [vps]);
 
   return (
@@ -256,7 +268,7 @@ function VpsConsoleModal({ vps, onClose }: { vps: VPS, onClose: () => void }) {
         <div className="flex items-center justify-between px-4 py-3 bg-[#2d2d2d] border-b border-[#404040]">
           <div className="flex items-center gap-3">
             <Terminal className="w-5 h-5 text-slate-300" />
-            <span className="text-sm font-semibold text-slate-200 font-mono">{vps.name} ~ Website Logs</span>
+            <span className="text-sm font-semibold text-slate-200 font-mono">{vps.name} ~ Provisioning Logs</span>
             <span className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-500/20 text-emerald-400">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> Live
             </span>
@@ -265,14 +277,24 @@ function VpsConsoleModal({ vps, onClose }: { vps: VPS, onClose: () => void }) {
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="flex-1 p-4 overflow-y-auto font-mono text-[13px] leading-relaxed text-slate-300 flex flex-col-reverse">
+        <div className="flex-1 p-4 overflow-y-auto font-mono text-[13px] leading-relaxed text-slate-300 flex flex-col">
           <div className="flex flex-col gap-1">
+            {logs.length === 0 && <div className="text-slate-500">Waiting for logs...</div>}
             {logs.map((log, i) => {
-              const isError = log.includes('404') || log.includes('500');
-              const isWarning = log.includes('401');
+              const isError = log.level === 'error';
+              const isWarning = log.level === 'warning';
+              
+              // Format time if timestamp exists
+              let timeString = '';
+              if (log.timestamp && log.timestamp.seconds) {
+                 const d = new Date(log.timestamp.seconds * 1000);
+                 timeString = `[${d.toTimeString().split(' ')[0]}] `;
+              }
+
               return (
-                <div key={i} className={cn("break-all", isError ? "text-rose-400" : isWarning ? "text-amber-400" : "text-slate-300")}>
-                  {log}
+                <div key={log.id || i} className={cn("break-all whitespace-pre-wrap", isError ? "text-rose-400" : isWarning ? "text-amber-400" : "text-slate-300")}>
+                  <span className="text-slate-500">{timeString}</span>
+                  {log.message}
                 </div>
               );
             })}
@@ -283,9 +305,7 @@ function VpsConsoleModal({ vps, onClose }: { vps: VPS, onClose: () => void }) {
   );
 }
 
-function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => void }) {
-  const [activeConsoleVps, setActiveConsoleVps] = useState<VPS | null>(null);
-
+function MyVpsView({ vpsData, onRefresh, onOpenConsole }: { vpsData: VPS[], onRefresh: () => void, onOpenConsole: (vps: VPS) => void }) {
   const handleManage = (id: string | number, name: string) => {
     window.alert(`🔧 Managing VPS: ${name} (ID: ${id})\n\nThis would open the management panel for this VPS.`);
   };
@@ -386,7 +406,7 @@ function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => vo
                         {isRunning && (
                           <>
                             <button 
-                              onClick={() => setActiveConsoleVps(vps)}
+                              onClick={() => onOpenConsole(vps)}
                               className="text-slate-500 hover:text-slate-900 p-2 rounded-full hover:bg-slate-100 transition-all"
                               title="VPS Console"
                             >
@@ -436,13 +456,6 @@ function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => vo
             </tbody>
           </table>
         </div>
-      )}
-
-      {activeConsoleVps && (
-        <VpsConsoleModal 
-          vps={activeConsoleVps} 
-          onClose={() => setActiveConsoleVps(null)} 
-        />
       )}
     </div>
   );

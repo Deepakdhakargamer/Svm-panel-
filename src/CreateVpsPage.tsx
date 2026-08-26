@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { 
   Server, Box, Cpu, Info, User, Network, Tag, Pen, Monitor, Settings,
-  MemoryStick, Keyboard, Gauge, Database, HardDrive, Play, Undo, Terminal, Copy, Check, PlusCircle, CircleUser
+  MemoryStick, Keyboard, Gauge, Database, HardDrive, Play, Undo, Terminal, Copy, Check, PlusCircle, CircleUser, RefreshCw
 } from 'lucide-react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -23,7 +23,7 @@ const OS_OPTIONS = [
   { value: 'rhel9', label: 'RHEL 9', lxc: 'rhel:9', kvm: 'rhel9' },
 ];
 
-export function CreateVpsPage() {
+export function CreateVpsPage({ onCreated }: { onCreated?: (vps: any) => void }) {
   const [currentType, setCurrentType] = useState<'lxc' | 'kvm'>('lxc');
   const [vpsUser, setVpsUser] = useState('admin');
   const [node, setNode] = useState('US-West-02');
@@ -35,8 +35,9 @@ export function CreateVpsPage() {
 
   const [command, setCommand] = useState('');
   const [copied, setCopied] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!vpsName) {
@@ -67,25 +68,44 @@ export function CreateVpsPage() {
 
     const selectedOs = OS_OPTIONS.find(o => o.value === osValue)!;
 
-    let genCommand = '';
-    if (currentType === 'lxc') {
-      genCommand = `lxc launch ${selectedOs.lxc} ${vpsName} --config limits.memory=${ramNum}GiB --config limits.cpu=${cpuNum} --device root,size=${diskNum}GiB`;
-    } else {
-      const memMiB = ramNum * 1024;
-      const osVariant = selectedOs.kvm;
-      genCommand = `sudo virt-install \\
-  --name=${vpsName} \\
-  --vcpus=${cpuNum} \\
-  --memory=${memMiB} \\
-  --disk size=${diskNum},bus=virtio \\
-  --os-variant=${osVariant} \\
-  --cdrom=/var/lib/libvirt/images/${osVariant}.iso \\
-  --network bridge=virbr0 \\
-  --graphics none \\
-  --extra-args="console=ttyS0,115200n8"`;
+    setIsCreating(true);
+    try {
+      const response = await fetch('/api/vps/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: vpsName,
+          os: selectedOs.value,
+          ram: ramNum,
+          cpu: cpuNum,
+          disk: diskNum,
+          type: currentType,
+          node,
+          user: vpsUser
+        })
+      });
+      
+      const data = await response.json();
+      if (data.success && onCreated) {
+        onCreated({
+          id: data.vpsId,
+          name: vpsName,
+          ip: 'Pending',
+          ram: ramNum,
+          cpu: cpuNum,
+          disk: diskNum,
+          status: 'creating',
+          os: selectedOs.value
+        });
+      } else {
+        alert('❌ Failed to create VPS: ' + (data.message || 'Unknown error'));
+      }
+    } catch (err) {
+      console.error(err);
+      alert('❌ Failed to communicate with server.');
+    } finally {
+      setIsCreating(false);
     }
-
-    setCommand(genCommand);
   };
 
   const handleReset = () => {
@@ -321,10 +341,11 @@ export function CreateVpsPage() {
           </div>
 
           <div className="flex flex-wrap gap-3 mt-8 pt-7 border-t border-slate-200">
-            <button type="submit" className="w-full md:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 bg-blue-600 text-white font-semibold text-[15px] rounded-full hover:bg-blue-700 hover:-translate-y-[1px] hover:shadow-[0_6px_20px_rgba(37,99,235,0.25)] transition-all">
-              <Play className="w-[18px] h-[18px]" /> Create VPS
+            <button type="submit" disabled={isCreating} className="w-full md:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 bg-blue-600 text-white font-semibold text-[15px] rounded-full hover:bg-blue-700 hover:-translate-y-[1px] hover:shadow-[0_6px_20px_rgba(37,99,235,0.25)] transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+              {isCreating ? <RefreshCw className="w-[18px] h-[18px] animate-spin" /> : <Play className="w-[18px] h-[18px]" />}
+              {isCreating ? 'Creating VPS...' : 'Create VPS'}
             </button>
-            <button type="button" onClick={handleReset} className="w-full md:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 bg-transparent text-slate-600 font-semibold text-[15px] rounded-full border border-slate-300 hover:bg-slate-50 transition-all">
+            <button type="button" onClick={handleReset} disabled={isCreating} className="w-full md:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 bg-transparent text-slate-600 font-semibold text-[15px] rounded-full border border-slate-300 hover:bg-slate-50 transition-all disabled:opacity-50">
               <Undo className="w-[18px] h-[18px]" /> Reset
             </button>
           </div>

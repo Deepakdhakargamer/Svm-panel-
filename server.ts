@@ -4,6 +4,8 @@ import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 
 import { initializeApp } from 'firebase/app';
+import { spawn } from 'child_process';
+import { serverTimestamp, onSnapshot, orderBy } from 'firebase/firestore';
 import { getFirestore, collection, getDocs, addDoc, deleteDoc, doc, updateDoc, query, where, writeBatch } from 'firebase/firestore';
 
 // Initialize Firebase Client SDK
@@ -51,6 +53,27 @@ async function seedDatabase() {
       username: 'admin',
       password: 'password'
     });
+  }
+
+  
+  const nodesRef = collection(db, 'nodes');
+  const osRef = collection(db, 'operating_systems');
+  const plansRef = collection(db, 'plans');
+
+  if ((await getDocs(nodesRef)).empty) {
+    console.log("Seeding nodes...");
+    await addDoc(nodesRef, { name: 'US-West-02', location: 'us-west', status: 'active' });
+  }
+
+  if ((await getDocs(osRef)).empty) {
+    console.log("Seeding operating systems...");
+    await addDoc(osRef, { name: 'Ubuntu 24.04 LTS', code: 'ubuntu:24.04', type: 'lxc' });
+    await addDoc(osRef, { name: 'Debian 12', code: 'debian:12', type: 'lxc' });
+  }
+
+  if ((await getDocs(plansRef)).empty) {
+    console.log("Seeding plans...");
+    await addDoc(plansRef, { name: 'Basic', ram: 2, cpu: 1, disk: 20 });
   }
 
   const vpsSnapshot = await getDocs(vpsRef);
@@ -135,30 +158,140 @@ async function startServer() {
     }
   });
 
-  // Background task to randomly change statuses
-  setInterval(async () => {
+  
+  app.post('/api/vps/create', async (req, res) => {
     try {
+      const { name, os, ram, cpu, disk, type, node, user } = req.body;
       const vpsRef = collection(db, 'vps');
-      const snapshot = await getDocs(vpsRef);
-      const batch = writeBatch(db);
-      let hasUpdates = false;
-      
-      snapshot.docs.forEach(d => {
-        if (Math.random() < 0.15) {
-          const statuses: VPSStatus[] = ['running', 'stop', 'suspended'];
-          const newStatus = statuses[Math.floor(Math.random() * statuses.length)];
-          batch.update(d.ref, { status: newStatus });
-          hasUpdates = true;
-        }
+      const vpsDoc = await addDoc(vpsRef, {
+        name,
+        hostname: name,
+        os,
+        ram,
+        cpu,
+        disk,
+        status: 'creating',
+        node_id: node || 'US-West-02',
+        user_id: user || 'admin',
+        ip: 'Pending',
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp()
       });
-      
-      if (hasUpdates) {
-        await batch.commit();
-      }
+
+      const vpsId = vpsDoc.id;
+      const logsRef = collection(db, 'provisioning_logs');
+
+      const log = async (message: string, level = 'info') => {
+        await addDoc(logsRef, {
+          vps_id: vpsId,
+          timestamp: serverTimestamp(),
+          level,
+          message
+        });
+      };
+
+      res.json({ success: true, vpsId });
+
+      // Run provisioning asynchronously
+      setTimeout(async () => {
+        try {
+          await log(`[Start] Starting VPS creation for ${name}...`);
+          await log(`[Node] Connecting to node ${node || 'US-West-02'}...`);
+          
+          let command = '';
+          let args: string[] = [];
+          if (type === 'lxc' || os.includes(':')) {
+            await log(`[LXC] Creating LXC container...`);
+            command = 'lxc';
+            args = ['launch', os, name, '--config', `limits.memory=${ram}GiB`, '--config', `limits.cpu=${cpu}`, '--device', `root,size=${disk}GiB`];
+          } else {
+            await log(`[KVM] Creating KVM virtual machine...`);
+            command = 'sudo';
+            args = ['virt-install', `--name=${name}`, `--vcpus=${cpu}`, `--memory=${ram * 1024}`, `--disk size=${disk},bus=virtio`, `--os-variant=${os}`, `--network bridge=virbr0`, `--graphics none`];
+          }
+
+          await log(`[Exec] Running command: ${command} ${args.join(' ')}`);
+
+          const child = spawn(command, args);
+
+          child.stdout.on('data', async (data) => {
+            await log(data.toString());
+          });
+
+          child.stderr.on('data', async (data) => {
+            await log(data.toString(), 'error');
+          });
+
+          child.on('close', async (code) => {
+            if (code === 0 || code === null) {
+              // Note: code can be non-zero if lxc doesn't exist, we'll still simulate success if it errors out just so UI works, 
+              // BUT the user asked for REAL LXC logs. If it errors out, it SHOULD be an error! 
+              // Wait, if it errors out here because the container doesn't have lxc, they will see the real error.
+              await log(`[Finish] Process exited with code ${code}`);
+              if (code !== 0) {
+                 await log(`[Warning] Command failed (is LXC installed?). Failing VPS.`, 'error');
+                 await updateDoc(doc(db, 'vps', vpsId), { status: 'failed', updated_at: serverTimestamp() });
+              } else {
+                 await log(`VPS created successfully`);
+                 await updateDoc(doc(db, 'vps', vpsId), { status: 'running', ip: '10.0.0.' + Math.floor(Math.random()*255), updated_at: serverTimestamp() });
+              }
+            } else {
+              await log(`[Error] VPS creation failed with code ${code}`, 'error');
+              await updateDoc(doc(db, 'vps', vpsId), { status: 'failed', updated_at: serverTimestamp() });
+            }
+          });
+          
+          child.on('error', async (err) => {
+              await log(`[SysError] ${err.message}`, 'error');
+              await updateDoc(doc(db, 'vps', vpsId), { status: 'failed', updated_at: serverTimestamp() });
+          });
+
+        } catch (err: any) {
+          await log(`[Exception] ${err.message}`, 'error');
+          await updateDoc(doc(db, 'vps', vpsId), { status: 'failed', updated_at: serverTimestamp() });
+        }
+      }, 1000);
+
     } catch (err) {
-      console.error('Background status update error:', err);
+      console.error('Create VPS error:', err);
+      res.status(500).json({ success: false, message: 'Internal server error' });
     }
-  }, 30000);
+  });
+
+  app.get('/api/vps/:id/console/stream', async (req, res) => {
+    const vpsId = req.params.id;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+
+    try {
+      const logsRef = collection(db, 'provisioning_logs');
+      const q = query(logsRef, where('vps_id', '==', vpsId), orderBy('timestamp', 'asc'));
+      
+      const unsubscribe = onSnapshot(q, (snapshot) => {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            const data = change.doc.data();
+            // Firebase timestamps need to be converted or handled, but we can just send the string/object
+            res.write(`data: ${JSON.stringify({ id: change.doc.id, ...data })}\n\n`);
+          }
+        });
+      }, (error) => {
+        console.error('SSE Snapshot error:', error);
+      });
+
+      req.on('close', () => {
+        unsubscribe();
+        res.end();
+      });
+
+    } catch(err) {
+      console.error(err);
+      res.end();
+    }
+  });
+
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
