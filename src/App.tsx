@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState, useEffect } from 'react';
-import { Server, CircuitBoard, Cpu, Database, Tag, LayoutDashboard, SlidersHorizontal, Eye, Trash2, ChevronDown, LogOut, User as UserIcon } from 'lucide-react';
+import { Server, CircuitBoard, Cpu, Database, Tag, LayoutDashboard, SlidersHorizontal, Eye, Trash2, ChevronDown, LogOut, User as UserIcon, RefreshCw, Camera, Terminal, X } from 'lucide-react';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -216,7 +216,76 @@ export default function App() {
 
 
 
+function VpsConsoleModal({ vps, onClose }: { vps: VPS, onClose: () => void }) {
+  const [logs, setLogs] = useState<string[]>([]);
+  
+  useEffect(() => {
+    // Initial connection simulation
+    setLogs([
+      `Connecting to VPS ${vps.name} (${vps.ip})...`,
+      `Connected.`,
+      `Starting live website access log stream...`,
+      `========================================================================`
+    ]);
+
+    // Simulate incoming logs
+    const interval = setInterval(() => {
+      const paths = ['/index.html', '/api/users', '/login', '/dashboard', '/assets/main.css', '/api/health'];
+      const statuses = ['200 OK', '200 OK', '200 OK', '401 Unauthorized', '404 Not Found', '500 Internal Server Error'];
+      const methods = ['GET', 'GET', 'POST', 'GET'];
+      
+      const randomPath = paths[Math.floor(Math.random() * paths.length)];
+      const randomStatus = statuses[Math.floor(Math.random() * statuses.length)];
+      const randomMethod = methods[Math.floor(Math.random() * methods.length)];
+      const responseTime = (Math.random() * 50).toFixed(1);
+      
+      const now = new Date();
+      const timeString = `${now.toISOString().split('T')[0]} ${now.toTimeString().split(' ')[0]}`;
+      
+      const newLog = `[${timeString}] ${randomMethod} ${randomPath} - ${randomStatus} - ${responseTime}ms`;
+      
+      setLogs(prev => [...prev.slice(-49), newLog]); // Keep last 50 logs
+    }, 1200);
+
+    return () => clearInterval(interval);
+  }, [vps]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-200">
+      <div className="bg-[#1e1e1e] w-full max-w-4xl h-[600px] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+        <div className="flex items-center justify-between px-4 py-3 bg-[#2d2d2d] border-b border-[#404040]">
+          <div className="flex items-center gap-3">
+            <Terminal className="w-5 h-5 text-slate-300" />
+            <span className="text-sm font-semibold text-slate-200 font-mono">{vps.name} ~ Website Logs</span>
+            <span className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-500/20 text-emerald-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> Live
+            </span>
+          </div>
+          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white transition-colors rounded hover:bg-white/10">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <div className="flex-1 p-4 overflow-y-auto font-mono text-[13px] leading-relaxed text-slate-300 flex flex-col-reverse">
+          <div className="flex flex-col gap-1">
+            {logs.map((log, i) => {
+              const isError = log.includes('404') || log.includes('500');
+              const isWarning = log.includes('401');
+              return (
+                <div key={i} className={cn("break-all", isError ? "text-rose-400" : isWarning ? "text-amber-400" : "text-slate-300")}>
+                  {log}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => void }) {
+  const [activeConsoleVps, setActiveConsoleVps] = useState<VPS | null>(null);
+
   const handleManage = (id: string | number, name: string) => {
     window.alert(`🔧 Managing VPS: ${name} (ID: ${id})\n\nThis would open the management panel for this VPS.`);
   };
@@ -314,6 +383,31 @@ function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => vo
                     </td>
                     <td className="px-6 lg:px-8 py-4">
                       <div className="flex items-center justify-end gap-2">
+                        {isRunning && (
+                          <>
+                            <button 
+                              onClick={() => setActiveConsoleVps(vps)}
+                              className="text-slate-500 hover:text-slate-900 p-2 rounded-full hover:bg-slate-100 transition-all"
+                              title="VPS Console"
+                            >
+                              <Terminal className="w-4 h-4" />
+                            </button>
+                            <button 
+                              onClick={() => window.alert(`🔌 Power cycling VPS: ${vps.name}`)}
+                              className="text-amber-500 hover:text-amber-600 p-2 rounded-full hover:bg-amber-50 transition-all"
+                              title="Power Cycle"
+                            >
+                              <RefreshCw className="w-4 h-4" />
+                            </button>
+                            <button 
+                              onClick={() => window.alert(`📸 Taking snapshot of VPS: ${vps.name}`)}
+                              className="text-indigo-500 hover:text-indigo-600 p-2 rounded-full hover:bg-indigo-50 transition-all"
+                              title="Snapshot"
+                            >
+                              <Camera className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                         <button 
                           onClick={() => handleManage(vps.id, vps.name)}
                           className="flex items-center gap-1.5 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white px-3 py-1.5 rounded-full text-xs font-bold transition-all shadow-sm hover:shadow-md"
@@ -342,6 +436,13 @@ function MyVpsView({ vpsData, onRefresh }: { vpsData: VPS[], onRefresh: () => vo
             </tbody>
           </table>
         </div>
+      )}
+
+      {activeConsoleVps && (
+        <VpsConsoleModal 
+          vps={activeConsoleVps} 
+          onClose={() => setActiveConsoleVps(null)} 
+        />
       )}
     </div>
   );
